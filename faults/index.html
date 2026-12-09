@@ -1750,6 +1750,25 @@ function fmtApn(a) {
   return a.length === 8 ? a.slice(0, 3) + '-' + a.slice(3, 6) + '-' + a.slice(6) : a;
 }
 
+// Grouped exact dollars. Deliberately NOT usd(), which abbreviates to $8.6k
+// and $3.32M: that reads fine for an assessed value but a tax bill is a figure
+// somebody reconciles against a statement, so it is wrong to round it.
+//
+// This function did not exist when tbHtml and dqHtml were written to call it.
+// They threw ReferenceError in the browser on every parcel that reached them,
+// and the sweep harness missed it because the harness DEFINED its own num()
+// before evaluating the renderers -- so it was testing them against an
+// environment the page does not have. The harness now grabs esc and num out of
+// this file for exactly that reason.
+function num(n) {
+  n = Number(n);
+  if (!isFinite(n)) return '0';
+  // Sub-dollar balances are real: three parcels in the delinquency roll owe
+  // between one and six cents, and rounding those to 0 printed a default with
+  // no amount against it.
+  return n !== 0 && Math.abs(n) < 1 ? n.toFixed(2) : Math.round(n).toLocaleString();
+}
+
 // Floor Area Ratio, City of Los Angeles only. The tileset cannot carry it --
 // it is derived from the City zoning layer plus Ord. 184,802, and re-tiling
 // 2.4M parcels to add two numbers is not a trade worth making -- so it lives in
