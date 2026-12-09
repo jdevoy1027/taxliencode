@@ -1795,6 +1795,79 @@ function zoneFetch(ain) {
              total: (typeof v === 'number') ? false : !!v[2] };
   }).catch(function () { return null; });
 }
+// The property tax bill, Los Angeles County only. Sharded on the same 4-digit
+// map book as faults/far/.
+//
+// This is what the county BILLED, not what this project computes. The
+// distinction is worth the extra index: assessed value times the tax rate area
+// rate gives the ad valorem tax, and that is only nine tenths of the bill.
+// 2,331,049 parcels here also carry DIRECT ASSESSMENTS -- flat per-parcel
+// charges for lighting, sewer, vector control, school parcel taxes and
+// Mello-Roos -- which are levied per parcel rather than on value, so no
+// arithmetic on an assessment produces them. Median $649 a year.
+var TAXBILL_SRC = {10: {dir: './taxbill/', book: 4}};
+var tbCache = {}, tbMeta = {}, tbSeq = 0;
+
+function tbFetch(ain) {
+  var cfg = TAXBILL_SRC[ain.length];
+  if (!cfg) return Promise.resolve(null);
+  var book = ain.slice(0, cfg.book), key = ain.slice(cfg.book),
+      ck = cfg.dir + book;
+  var mp = tbMeta[cfg.dir] ? Promise.resolve(tbMeta[cfg.dir])
+    : fetch(cfg.dir + 'meta.json').then(function (r) { if (!r.ok) throw 0; return r.json(); })
+        .then(function (j) { tbMeta[cfg.dir] = j; return j; });
+  var bp = tbCache[ck] ? Promise.resolve(tbCache[ck])
+    : fetch(cfg.dir + book + '.json')
+        .then(function (r) { return r.ok ? r.json() : {}; })
+        .then(function (j) { tbCache[ck] = j; return j; });
+  return Promise.all([mp, bp])
+    .then(function (b) { return b[1][key] ? { row: b[1][key], meta: b[0] } : null; })
+    .catch(function () { return null; });
+}
+
+// [bill, advalorem, direct assessment, balance due, paid key]
+function tbHtml(d) {
+  var r = d.row, m = d.meta;
+  var bill = r[0], adval = r[1], da = r[2], due = r[3], pk = r[4];
+  var h = '<div class="pop-sep"></div>' +
+    '<div class="pop-row"><b>Property tax bill</b></div>' +
+    '<div class="pop-row"><b>$' + num(bill) + '</b> for the year</div>';
+  if (da > 0) {
+    // Named rather than folded into the total: a direct assessment is the
+    // part of the bill that does not follow the assessed value, so it does
+    // not move when the value does and it is what a computed liability misses.
+    h += '<div class="pop-row" style="opacity:.85">$' + num(adval) +
+         ' ad valorem &middot; <b>$' + num(da) + '</b> direct assessments' +
+         '</div>' +
+         '<div class="pop-row" style="font-size:11px;opacity:.7">Direct ' +
+         'assessments are flat per-parcel charges &mdash; lighting, sewer, ' +
+         'school parcel taxes, Mello-Roos. They do not follow the assessed ' +
+         'value, so they are not recoverable from it.</div>';
+  }
+  // The status words are only asserted for the three codes that were checked
+  // against the balance; anything else shows the balance alone.
+  var PK = m.paid_key || {};
+  if (due <= 0 && pk === '03') {
+    h += '<div class="pop-row" style="color:#2d6a4f">Paid in full</div>';
+  } else if (due > 0) {
+    h += '<div class="pop-row"><b>$' + num(due) + '</b> still due' +
+         (PK[pk] ? ' \u2014 ' + esc(PK[pk]) : '') + '</div>';
+  }
+  h += '<div class="pop-row" style="font-size:11px;opacity:.7">' +
+       esc(m.source) + ', pulled ' + esc(m.pulled) + '. Payments post daily.' +
+       '</div>';
+  return h;
+}
+
+function tbFill(ain, id) {
+  tbFetch(ain).then(function (d) {
+    var el = document.getElementById(id);
+    if (!el) return;
+    if (d) el.innerHTML = tbHtml(d);
+    else if (el.parentNode) el.parentNode.removeChild(el);
+  });
+}
+
 // Defaulted property tax, Los Angeles County only. Sharded on the same
 // 4-digit map book as faults/far/, because the field is absent on 97.4% of
 // parcels -- 65,691 of 2,428,596 -- and shipping one 8 MB blob to answer a
@@ -2176,6 +2249,13 @@ function parcelPopupHtml(parc) {
   // Defaulted tax, LA only. Same placeholder-then-fill shape as the FAR block:
   // it is not in the tileset, and the element removes itself when the parcel
   // is not in default, which is the overwhelming majority.
+  // The bill first, then any default against it: the ordinary case before
+  // the exception.
+  if (parc.ain && TAXBILL_SRC[String(parc.ain).length]) {
+    var tbId = 'tb-' + (++tbSeq);
+    html += '<div id="' + tbId + '"></div>';
+    tbFill(String(parc.ain), tbId);
+  }
   if (parc.ain && DELINQ_SRC[String(parc.ain).length]) {
     var dqId = 'dq-' + (++dqSeq);
     html += '<div id="' + dqId + '"></div>';
