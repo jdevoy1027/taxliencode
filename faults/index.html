@@ -1795,6 +1795,85 @@ function zoneFetch(ain) {
              total: (typeof v === 'number') ? false : !!v[2] };
   }).catch(function () { return null; });
 }
+// Defaulted property tax, Los Angeles County only. Sharded on the same
+// 4-digit map book as faults/far/, because the field is absent on 97.4% of
+// parcels -- 65,691 of 2,428,596 -- and shipping one 8 MB blob to answer a
+// question most parcels do not raise would be the wrong trade.
+var DELINQ_SRC = {10: {dir: './delinq/', book: 4}};
+var dqCache = {}, dqMeta = {}, dqSeq = 0;
+
+function dqFetch(ain) {
+  var cfg = DELINQ_SRC[ain.length];
+  if (!cfg) return Promise.resolve(null);
+  var book = ain.slice(0, cfg.book), key = ain.slice(cfg.book),
+      ck = cfg.dir + book;
+  var mp = dqMeta[cfg.dir] ? Promise.resolve(dqMeta[cfg.dir])
+    : fetch(cfg.dir + 'meta.json').then(function (r) { if (!r.ok) throw 0; return r.json(); })
+        .then(function (j) { dqMeta[cfg.dir] = j; return j; });
+  // A missing book is the answer, not an error: it means no parcel in that
+  // book is in default.
+  var bp = dqCache[ck] ? Promise.resolve(dqCache[ck])
+    : fetch(cfg.dir + book + '.json')
+        .then(function (r) { return r.ok ? r.json() : {}; })
+        .then(function (j) { dqCache[ck] = j; return j; });
+  return Promise.all([mp, bp])
+    .then(function (b) { return b[1][key] ? { row: b[1][key], meta: b[0] } : null; })
+    .catch(function () { return null; });
+}
+
+// A parcel in default is a fact worth stating plainly, so this is red and sits
+// above the assessor provenance line rather than being tucked under it.
+function dqHtml(d) {
+  var r = d.row, m = d.meta;
+  // A parcel already listed for auction carries NO balance -- the debt has
+  // moved to the sale -- so leading with "$0 owing" would read as "nothing
+  // owed" on exactly the parcels furthest along. The heading follows the
+  // worst fact that applies.
+  var atSale = !!r.s, owes = (r.b > 0);
+  var h = '<div class="pop-sep"></div>' +
+    '<div class="pop-row"><b style="color:#8a2b1c">' +
+    (atSale ? 'Scheduled for tax sale' : 'Property tax in default') +
+    '</b></div>';
+  if (owes) {
+    h += '<div class="pop-row"><b>$' + num(r.b) + '</b> owing' +
+         (r.n > 1 ? ' across ' + r.n + ' defaulted instalments' : '') + '</div>';
+  } else if (atSale) {
+    h += '<div class="pop-row">No balance is carried against this parcel: ' +
+         'the debt has moved to the sale.</div>';
+  }
+  if (r.y) {
+    // Five years from the first default is when California may sell the
+    // parcel at auction, so the age is the part that matters, not the sum.
+    var age = (new Date()).getFullYear() - (+r.y);
+    h += '<div class="pop-row">Unpaid since <b>' + esc(r.y) + '</b>' +
+         (age >= 5 ? ' \u2014 <b style="color:#8a2b1c">' + age + ' years, past ' +
+                     'the five-year point at which the county may sell it</b>'
+                   : ' (' + age + ' year' + (age === 1 ? '' : 's') + ')') +
+         '</div>';
+  }
+  if (r.s) h += '<div class="pop-row" style="color:#8a2b1c"><b>Sale ' +
+                esc(r.s) + '</b>' + (r.i ? ', item ' + esc(r.i) : '') +
+                '</div>';
+  if (r.d) h += '<div class="pop-row" style="color:#8a2b1c">Deeded to the ' +
+                'state in ' + esc(r.d) + '</div>';
+  if (r.lp) h += '<div class="pop-row" style="opacity:.75">Last payment ' +
+                 esc(r.lp) + '</div>';
+  h += '<div class="pop-row" style="font-size:11px;opacity:.7">' +
+       esc(m.source) + ', pulled ' + esc(m.pulled) + '. A balance on a ' +
+       'defaulted instalment, not a current bill \u2014 redemptions post ' +
+       'daily, so confirm with the Tax Collector before relying on it.</div>';
+  return h;
+}
+
+function dqFill(ain, id) {
+  dqFetch(ain).then(function (d) {
+    var el = document.getElementById(id);
+    if (!el) return;
+    if (d) el.innerHTML = dqHtml(d);
+    else if (el.parentNode) el.parentNode.removeChild(el);
+  });
+}
+
 var farCache = {}, farMeta = {}, farSeq = 0;
 
 function farFetchMeta(dir) {
@@ -2093,6 +2172,14 @@ function parcelPopupHtml(parc) {
             '" data-impr="' + (parc.impr_value || 0) +
             '" data-yr="' + (parc.yr_built || 0) + '"></div>';
     farFill(String(parc.ain), farId);
+  }
+  // Defaulted tax, LA only. Same placeholder-then-fill shape as the FAR block:
+  // it is not in the tileset, and the element removes itself when the parcel
+  // is not in default, which is the overwhelming majority.
+  if (parc.ain && DELINQ_SRC[String(parc.ain).length]) {
+    var dqId = 'dq-' + (++dqSeq);
+    html += '<div id="' + dqId + '"></div>';
+    dqFill(String(parc.ain), dqId);
   }
   html += '<div class="pop-row" style="font-size:11px;opacity:.65">' +
           (parc.county === 'OC' ? 'Orange County assessor roll'
